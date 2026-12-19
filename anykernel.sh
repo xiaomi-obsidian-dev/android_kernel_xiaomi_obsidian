@@ -27,7 +27,7 @@ PATCH_VBMETA_FLAG=auto;
 
 . tools/ak3-core.sh;
 
-ui_print " " "Kernel by: Ripp3r" "Telegram: @ancient_modder" " ";
+ui_print " " "#### #### #  # ### ##### #  #" "   # #    ## #  #    #   #  #" "  #  ###  # ##  #    #   ####" " #   #    #  #  #    #   #  #" "#### #### #  # ###   #   #  #" " " "Kernel by: Ripp3r" "Telegram: @ancient_modder" " ";
 
 split_boot;
 flash_boot;
