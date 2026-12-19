@@ -2,7 +2,7 @@
 # osm0sis @ xda-developers
 
 properties() { '
-kernel.string=obsidian GKI 6.12 with KernelSU
+kernel.string=Zenith GKI 6.12 for obsidian (KernelSU + SUSFS)
 do.devicecheck=1
 do.modules=0
 do.systemless=0
