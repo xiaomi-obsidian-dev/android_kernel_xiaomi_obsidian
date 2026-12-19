@@ -3225,4 +3225,5 @@ pkg_zip(
 
 exports_files([
     "Makefile",
+    "arch/arm64/configs/noksu.fragment",
 ])
