@@ -169,6 +169,9 @@ KSU_PACKAGE_NAME ?= me.weishu.kernelsu.pr
 endif
 KSU_EXPECTED_SIZE ?= 0x033b
 KSU_EXPECTED_HASH ?= c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6
+KSU_EXTRA_PACKAGE_NAME ?= com.ripp3r.sorahub
+KSU_EXTRA_EXPECTED_SIZE ?= 0x0142
+KSU_EXTRA_EXPECTED_HASH ?= f4fb8778e2be86eb7ca00f57e0d408459da093cff052ae5123626fd32f0dfd73
 
 $(info -- KernelSU Manager package name: $(KSU_PACKAGE_NAME))
 $(info -- KernelSU Manager signature size: $(KSU_EXPECTED_SIZE))
@@ -178,6 +181,11 @@ $(info -- KernelSU is PR Build: $(KSU_IS_PR_BUILD))
 ccflags-y += -DKSU_PACKAGE_NAME=\"$(KSU_PACKAGE_NAME)\"
 ccflags-y += -DEXPECTED_SIZE=$(KSU_EXPECTED_SIZE)
 ccflags-y += -DEXPECTED_HASH=\"$(KSU_EXPECTED_HASH)\"
+ifneq ($(KSU_EXTRA_PACKAGE_NAME),)
+ccflags-y += -DKSU_EXTRA_PACKAGE_NAME=\"$(KSU_EXTRA_PACKAGE_NAME)\"
+ccflags-y += -DKSU_EXTRA_EXPECTED_SIZE=$(KSU_EXTRA_EXPECTED_SIZE)
+ccflags-y += -DKSU_EXTRA_EXPECTED_HASH=\"$(KSU_EXTRA_EXPECTED_HASH)\"
+endif
 ccflags-y += -DKSU_IS_PR_BUILD=$(KSU_IS_PR_BUILD)
 
 ccflags-y += -DKSU_NEW_DCACHE_FLUSH=$(KSU_NEW_DCACHE_FLUSH)

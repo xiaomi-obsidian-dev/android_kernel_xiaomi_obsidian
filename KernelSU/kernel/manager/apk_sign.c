@@ -323,7 +323,56 @@ int get_pkg_from_apk_dir_path(char *pkg, const char *path)
     return 0;
 }
 
+struct ksu_manager_identity {
+    const char *package;
+    unsigned size;
+    const char *hash;
+};
+
+static const struct ksu_manager_identity ksu_managers[] = {
+    { KSU_PACKAGE_NAME, EXPECTED_SIZE, EXPECTED_HASH },
+#ifdef KSU_EXTRA_PACKAGE_NAME
+    { KSU_EXTRA_PACKAGE_NAME, KSU_EXTRA_EXPECTED_SIZE, KSU_EXTRA_EXPECTED_HASH },
+#endif
+};
+
+bool ksu_is_manager_package(const char *pkg)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(ksu_managers); i++) {
+        if (strcmp(pkg, ksu_managers[i].package) == 0)
+            return true;
+    }
+    return false;
+}
+
+int ksu_get_pkg_from_apk_path(char *pkg, const char *apk)
+{
+    char dir[KSU_MAX_PACKAGE_NAME];
+    const char *slash = strrchr(apk, '/');
+    size_t len;
+
+    if (!slash)
+        return -1;
+    len = slash - apk;
+    if (len == 0 || len >= sizeof(dir))
+        return -1;
+    memcpy(dir, apk, len);
+    dir[len] = '\0';
+    return get_pkg_from_apk_dir_path(pkg, dir);
+}
+
 bool is_manager_apk(char *path)
 {
-    return check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH);
+    char pkg[KSU_MAX_PACKAGE_NAME];
+    int i;
+
+    if (ksu_get_pkg_from_apk_path(pkg, path) < 0)
+        return false;
+    for (i = 0; i < ARRAY_SIZE(ksu_managers); i++) {
+        if (strcmp(pkg, ksu_managers[i].package) == 0)
+            return check_v2_signature(path, ksu_managers[i].size, ksu_managers[i].hash);
+    }
+    return false;
 }
