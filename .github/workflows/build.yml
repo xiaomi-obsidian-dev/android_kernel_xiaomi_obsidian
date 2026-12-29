@@ -189,7 +189,7 @@ jobs:
           for z in Sora-*-AnyKernel3.zip; do
             v=${z%-AnyKernel3.zip}; v=${v##*-}
             r=$(printf '%s' "$z" | sed -E 's/^Sora-(.*)-obsidian-build.*/\1/')
-            cap=$(printf '<b>%s</b>\nKernel: %s · build %s · %s\nBuild time: %s\nSHA-256: <code>%s</code>' \
-              "$z" "$r" "$GITHUB_RUN_NUMBER" "$v" "$(cat "$z.time")" "$(cut -d' ' -f1 "$z.sha256")")
+            cap=$(printf '<b>%s</b>\nKernel: %s · build %s · %s\nBuild time: %s\nSHA-256: <code>%s</code>\nMD5: <code>%s</code>' \
+              "$z" "$r" "$GITHUB_RUN_NUMBER" "$v" "$(cat "$z.time")" "$(cut -d' ' -f1 "$z.sha256")" "$(md5sum "$z" | cut -d' ' -f1)")
             .github/scripts/tg.sh doc "$z" "$cap"
           done
