@@ -1028,6 +1028,12 @@ static void __init task_struct_whitelist(unsigned long *offset, unsigned long *s
 		*offset += offsetof(struct task_struct, thread);
 }
 
+#ifdef CONFIG_SYSVIPC
+static_assert(offsetof(struct task_struct, se) ==
+	      ALIGN(offsetofend(struct task_struct, rt_priority),
+		    __alignof__(struct sched_entity)));
+#endif
+
 void __init fork_init(void)
 {
 	int i;
