@@ -18,24 +18,38 @@ concurrency:
 env:
   CLANG_REV: 2d4dcbff7cb42f360f368bacf51cfe711fd1cb0f
   TOOLS_REV: 010d8a83d84ced4beef7779453766350db8c08cd
+  TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+  TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+  HEAD_MSG: ${{ github.event.head_commit.message }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [KSU, noKSU]
+    env:
+      VARIANT: ${{ matrix.variant }}
+      TG: ${{ github.workspace }}/kernel/.github/scripts/tg.sh
     steps:
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
-          df -h /
-
-      - name: Install host packages
-        run: sudo apt-get update -q && sudo apt-get install -yq bc bison flex libelf-dev libdw-dev zlib1g-dev libssl-dev lz4 cpio zip jq
+      - name: Start
+        run: echo "START=$(date +%s)" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@v4
         with:
           path: kernel
           fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          "$TG" start "📦 Preparing the runner"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          df -h /
+
+      - name: Install host packages
+        run: sudo apt-get update -q && sudo apt-get install -yq bc bison flex libelf-dev libdw-dev zlib1g-dev libssl-dev lz4 cpio zip jq
 
       - uses: actions/checkout@v4
         with:
@@ -50,6 +64,7 @@ jobs:
 
       - name: Toolchain
         run: |
+          "$TG" edit "🧰 Getting the toolchain"
           if [ ! -x tc/clang/bin/clang ]; then
             rm -rf tc && mkdir -p tc/clang tc/tools
             curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$CLANG_REV/clang-r547379.tgz" | tar -xz -C tc/clang
@@ -69,16 +84,35 @@ jobs:
         run: |
           O="$GITHUB_WORKSPACE/out"
           M="make ARCH=arm64 LLVM=1 LLVM_IAS=1 HOSTCFLAGS=-Wno-error=incompatible-pointer-types-discards-qualifiers O=$O"
+          "$TG" edit "⚙️ Configuring"
           clang --version | head -1
           $M gki_defconfig
           scripts/config --file "$O/.config" -d RUST -e CFI_ICALL_NORMALIZE_INTEGERS
+          if [ "$VARIANT" = noKSU ]; then scripts/config --file "$O/.config" -d KSU; fi
           $M olddefconfig
-          for c in CONFIG_KSU=y CONFIG_KSU_SUSFS=y CONFIG_ZRAM_BACKEND_ZSTD=y CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y; do
+          want="CONFIG_ZRAM_BACKEND_ZSTD=y CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y"
+          [ "$VARIANT" = KSU ] && want="$want CONFIG_KSU=y CONFIG_KSU_SUSFS=y"
+          for c in $want; do
             grep -qx "$c" "$O/.config" || { echo "missing: $c"; exit 1; }
           done
           ! grep -qx CONFIG_RUST=y "$O/.config" || { echo "Rust is still enabled"; exit 1; }
-          $M -j"$(nproc)" Image.lz4 modules
-          $M modules_install INSTALL_MOD_PATH="$GITHUB_WORKSPACE/stage" INSTALL_MOD_STRIP=1 DEPMOD="$GITHUB_WORKSPACE/tc/tools/bin/depmod"
+          if [ "$VARIANT" = noKSU ]; then ! grep -qx CONFIG_KSU=y "$O/.config" || { echo "KernelSU is still enabled"; exit 1; }; fi
+          ( $M -j"$(nproc)" Image.lz4 modules > "$RUNNER_TEMP/build.log" 2>&1; echo $? > "$RUNNER_TEMP/build.rc" ) &
+          while [ ! -f "$RUNNER_TEMP/build.rc" ]; do
+            sleep 60
+            n=$(find "$O" -name '*.o' ! -name '*.mod.o' | wc -l)
+            p=$(( n * 100 / 3421 )); [ $p -gt 99 ] && p=99
+            "$TG" edit "🔨 Compiling… ${p}% (${n} objects)"
+          done
+          rc=$(cat "$RUNNER_TEMP/build.rc")
+          if [ "$rc" != 0 ]; then
+            grep -E "error|Error [0-9]" "$RUNNER_TEMP/build.log" | head -40
+            grep -m1 -E 'error:' "$RUNNER_TEMP/build.log" | cut -c1-300 > "$RUNNER_TEMP/build.err" || true
+            exit "$rc"
+          fi
+          tail -5 "$RUNNER_TEMP/build.log"
+          "$TG" edit "📦 Installing modules"
+          $M modules_install INSTALL_MOD_PATH="$GITHUB_WORKSPACE/stage" INSTALL_MOD_STRIP=1 DEPMOD="$GITHUB_WORKSPACE/tc/tools/bin/depmod" > /dev/null
 
       - name: Build system_dlkm
         run: |
@@ -101,25 +135,59 @@ jobs:
 
       - name: Package
         run: |
-          Z="Sora-$R-obsidian-build$GITHUB_RUN_NUMBER-AnyKernel3.zip"
+          Z="Sora-$R-obsidian-build$GITHUB_RUN_NUMBER-$VARIANT-AnyKernel3.zip"
           cp out/arch/arm64/boot/Image.lz4 system_dlkm.img ak3/
+          if [ "$VARIANT" = noKSU ]; then sed -i 's/^kernel.string=.*/kernel.string=Sora GKI 6.12 for obsidian (no KernelSU)/' ak3/anykernel.sh; fi
           (cd ak3 && zip -qr9 "../$Z" . -x '.git*' README.md '*placeholder')
-          sha256sum "$Z"
-          echo "Z=$Z" >> "$GITHUB_ENV"
+          sha256sum "$Z" | tee "$Z.sha256"
+          printf '%s\n' "$("$TG" dur)" > "$Z.time"
+          "$TG" edit "✅ Built $Z"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: sora-kernel
-          path: ${{ env.Z }}
+          name: sora-${{ matrix.variant }}
+          path: |
+            Sora-*-AnyKernel3.zip
+            Sora-*-AnyKernel3.zip.sha256
+            Sora-*-AnyKernel3.zip.time
+
+      - name: Report failure
+        if: failure()
+        run: '[ -x "$TG" ] && "$TG" fail "$RUNNER_TEMP/build.err" || true'
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      VARIANT: release
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: sora-*
+          merge-multiple: true
 
       - name: Publish build
         if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
         env:
           GH_TOKEN: ${{ github.token }}
           COMMITS: ${{ toJSON(github.event.commits) }}
-          HEAD_MSG: ${{ github.event.head_commit.message }}
         run: |
           notes=$(printf '%s' "$COMMITS" | jq -r '.[].message | split("\n")[0] | "- " + .')
           [ -n "$notes" ] || notes="- ${HEAD_MSG%%$'\n'*}"
-          gh release create "sora-$GITHUB_RUN_NUMBER" "$Z" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          R=$(ls Sora-*-KSU-AnyKernel3.zip | sed -E 's/^Sora-(.*)-obsidian-build.*/\1/')
+          gh release create "sora-$GITHUB_RUN_NUMBER" Sora-*-AnyKernel3.zip -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "Sora $R build $GITHUB_RUN_NUMBER" --notes "$notes"
+
+      - name: Send to Telegram
+        run: |
+          for z in Sora-*-AnyKernel3.zip; do
+            v=${z%-AnyKernel3.zip}; v=${v##*-}
+            r=$(printf '%s' "$z" | sed -E 's/^Sora-(.*)-obsidian-build.*/\1/')
+            cap=$(printf '<b>%s</b>\nKernel: %s · build %s · %s\nBuild time: %s\nSHA-256: <code>%s</code>' \
+              "$z" "$r" "$GITHUB_RUN_NUMBER" "$v" "$(cat "$z.time")" "$(cut -d' ' -f1 "$z.sha256")")
+            .github/scripts/tg.sh doc "$z" "$cap"
+          done
