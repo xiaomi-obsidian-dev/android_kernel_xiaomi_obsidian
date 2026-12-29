@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 Taslimul Hasan Toufique
+# SPDX-License-Identifier: GPL-2.0-only
+
+name: sora
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sora-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CLANG_REV: 2d4dcbff7cb42f360f368bacf51cfe711fd1cb0f
+  TOOLS_REV: 010d8a83d84ced4beef7779453766350db8c08cd
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
+          df -h /
+
+      - name: Install host packages
+        run: sudo apt-get update -q && sudo apt-get install -yq bc bison flex libelf-dev libdw-dev zlib1g-dev libssl-dev lz4 cpio zip jq
+
+      - uses: actions/checkout@v4
+        with:
+          path: kernel
+          fetch-depth: 1
+
+      - uses: actions/checkout@v4
+        with:
+          ref: anykernel
+          path: ak3
+          fetch-depth: 1
+
+      - uses: actions/cache@v4
+        with:
+          path: tc
+          key: tc-${{ env.CLANG_REV }}-${{ env.TOOLS_REV }}
+
+      - name: Toolchain
+        run: |
+          if [ ! -x tc/clang/bin/clang ]; then
+            rm -rf tc && mkdir -p tc/clang tc/tools
+            curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$CLANG_REV/clang-r547379.tgz" | tar -xz -C tc/clang
+            curl -fsSL "https://android.googlesource.com/kernel/prebuilts/build-tools/+archive/$TOOLS_REV/linux-x86.tgz" | tar -xz -C tc/tools
+          fi
+          echo "$GITHUB_WORKSPACE/tc/tools/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/tc/clang/bin" >> "$GITHUB_PATH"
+
+      - name: Build kernel and modules
+        working-directory: kernel
+        env:
+          KBUILD_BUILD_USER: sora
+          KBUILD_BUILD_HOST: sora-ci
+          KBUILD_BUILD_VERSION: ${{ github.run_number }}
+          KBUILD_GENDWARFKSYMS_STABLE: 1
+          KCFLAGS: -D__ANDROID_COMMON_KERNEL__
+        run: |
+          O="$GITHUB_WORKSPACE/out"
+          M="make ARCH=arm64 LLVM=1 LLVM_IAS=1 HOSTCFLAGS=-Wno-error=incompatible-pointer-types-discards-qualifiers O=$O"
+          clang --version | head -1
+          $M gki_defconfig
+          scripts/config --file "$O/.config" -d RUST -e CFI_ICALL_NORMALIZE_INTEGERS
+          $M olddefconfig
+          for c in CONFIG_KSU=y CONFIG_KSU_SUSFS=y CONFIG_ZRAM_BACKEND_ZSTD=y CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y; do
+            grep -qx "$c" "$O/.config" || { echo "missing: $c"; exit 1; }
+          done
+          ! grep -qx CONFIG_RUST=y "$O/.config" || { echo "Rust is still enabled"; exit 1; }
+          $M -j"$(nproc)" Image.lz4 modules
+          $M modules_install INSTALL_MOD_PATH="$GITHUB_WORKSPACE/stage" INSTALL_MOD_STRIP=1 DEPMOD="$GITHUB_WORKSPACE/tc/tools/bin/depmod"
+
+      - name: Build system_dlkm
+        run: |
+          R=$(cat out/include/config/kernel.release)
+          D="stage/lib/modules/$R"
+          rm -f "$D/build" "$D/source"
+          python3 -c "
+          import re
+          s = open('kernel/modules.bzl').read()
+          for n in ('_COMMON_GKI_MODULES_LIST', '_ARM64_GKI_MODULES_LIST'):
+              for m in re.findall(r'\"([^\"]+\.ko)\"', re.search(n + r' = \[(.*?)\]', s, re.S).group(1)):
+                  print('kernel/' + m)
+          " > gki.list
+          grep -xFf gki.list "$D/modules.order" > "$D/modules.load"
+          while read -r m; do [ -f "$D/$m" ] || { echo "missing module: $m"; exit 1; }; done < "$D/modules.load"
+          echo "modules.load: $(wc -l < "$D/modules.load") of $(wc -l < gki.list) GKI modules"
+          printf '%s\n' '/system_dlkm(/.*)? u:object_r:system_dlkm_file:s0' > fc
+          mkfs.erofs --all-root -T 1230768000 --mount-point=/system_dlkm --file-contexts=fc system_dlkm.img stage
+          echo "R=$R" >> "$GITHUB_ENV"
+
+      - name: Package
+        run: |
+          Z="Sora-$R-obsidian-build$GITHUB_RUN_NUMBER-AnyKernel3.zip"
+          cp out/arch/arm64/boot/Image.lz4 system_dlkm.img ak3/
+          (cd ak3 && zip -qr9 "../$Z" . -x '.git*' README.md '*placeholder')
+          sha256sum "$Z"
+          echo "Z=$Z" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sora-kernel
+          path: ${{ env.Z }}
+
+      - name: Publish build
+        if: github.event_name == 'push' && github.ref_name == github.event.repository.default_branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMITS: ${{ toJSON(github.event.commits) }}
+          HEAD_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          notes=$(printf '%s' "$COMMITS" | jq -r '.[].message | split("\n")[0] | "- " + .')
+          [ -n "$notes" ] || notes="- ${HEAD_MSG%%$'\n'*}"
+          gh release create "sora-$GITHUB_RUN_NUMBER" "$Z" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Sora $R build $GITHUB_RUN_NUMBER" --notes "$notes"
